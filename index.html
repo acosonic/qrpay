@@ -866,7 +866,7 @@
     </div>
 
     <div class="row">
-      <label for="amount">Iznos u RSD <span class="hint" style="margin:0">(opciono — prazno znači "otvoren iznos")</span></label>
+      <label for="amount">Iznos u RSD <span class="hint" style="margin:0">(opciono — prazno = otvoren iznos, šalje se kao RSD0,00)</span></label>
       <input id="amount" type="text" inputmode="decimal" placeholder="npr. 1500,00">
     </div>
 
@@ -1546,15 +1546,18 @@ function buildFieldsFromData(d) {
   const nameFormatted = formatNameForIps(d.name, d.street, d.city);
   if (!nameFormatted) throw new Error("Ime/naziv primaoca je obavezan.");
 
-  const amountFormatted = formatAmount(d.amount);
+  // I (iznos) is mandatory per NBS IPS spec — the validator rejects the QR
+  // without it. When the user leaves amount blank we default to "RSD0,00",
+  // which bank apps interpret as "open amount" (payer enters at scan time).
+  const amountFormatted = formatAmount(d.amount) || "RSD0,00";
 
   const fields = {
     K: "PR", V: "01", C: "1",
     R: accountNorm,
     N: nameFormatted,
+    I: amountFormatted,
     SF: d.paymentCode,
   };
-  if (amountFormatted) fields.I = amountFormatted;
   if (d.payer) fields.P = d.payer.slice(0, 70);
   if (d.purpose) fields.S = d.purpose.slice(0, 35);
   if (d.reference) {
