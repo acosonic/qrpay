@@ -2,6 +2,8 @@
 
 Guidance for Claude Code when working in this repo.
 
+**Picking up work? Read `HANDOFF.md` first** — open items, owner preferences, and a per-session status log.
+
 ## What this is
 
 Static PWA for generating **NBS IPS QR codes** (Serbian National Bank instant-payment QR format). Single HTML file, vanilla JS, no build step, no backend. Deployed to `https://acosonic.github.io/qrpay/` via GitHub Pages — `main` branch is the live deploy target.
@@ -32,7 +34,8 @@ K:PR|V:01|C:1|R:<18digits>|N:<name+\r\n+street+\r\n+city>|I:RSD<n>,<dd>|SF:<3dig
 - `K=PR` (Plaćanje računa), `V=01`, `C=1` (UTF-8) are constants.
 - **Account (`R`)** is **always 18 digits**, no separators. `expandAccountNumber()` accepts both `XXX-XXXXXXX-XX` and bare 18-digit input, normalizes to 18 digits with mid-section zero-padded to 13. `validateAccountChecksum()` runs **MOD 97-10** (`98 - (body*100) % 97 === check`); we warn-but-allow on mismatch.
 - **Name (`N`)** can be up to 3 lines separated by `\r\n` (recipient / street / city), max 70 chars total. `formatNameForIps()` truncates the last line until the whole thing fits.
-- **Amount (`I`)** is optional. When empty we **omit the `I` field entirely** (representing "open amount"). If the user types `1500` we serialize as `RSD1500,00`.
+- **Amount (`I`)** is **mandatory** per NBS spec (bank apps reject QRs without it: "Mandatory tag: I is not specified"). When the user leaves it blank we emit `RSD0,00`. If the user types `1500` we serialize as `RSD1500,00`.
+- **No quotes in text fields.** Bank apps reject `"FIRMA" DOO`-style names. `stripQuotes()` removes straight and typographic quotes from name/street/city/purpose/payer/reference before building the IPS string and caption (both `generateQrFromData` and `shareSaved`).
 - **Payment code (`SF`)** is required, must match `^[12]\d{2}$` (3 digits starting with 1 or 2). Default `189`.
 - **Reference (`RO`)** model prefix must be one of `97`, `22`, `11`, `00`. If user types a reference without a known model prefix we auto-prepend `00`.
 

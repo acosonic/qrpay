@@ -1530,6 +1530,11 @@ function fillFormFromData(d) {
   referenceInput.value = d.reference || "";
   raw.value = "";
   parseHint.innerHTML = "";
+  // Filled from a share link or a saved code: show the fields, otherwise
+  // they sit inside the collapsed <details> and the form looks empty.
+  if (d.account || d.name || d.street || d.city || d.purpose || d.payer || d.reference) {
+    moreFields.open = true;
+  }
 }
 
 // Validate and convert form data into NBS IPS fields. Throws on error.
@@ -1569,7 +1574,19 @@ function buildFieldsFromData(d) {
   return fields;
 }
 
+// Bank apps reject quotes in IPS text fields (e.g. `"FIRMA" DOO` copied from
+// a paper slip), so strip straight and typographic quotes before building.
+const QUOTE_CHARS = /["'`„“”‘’«»]/g;
+function stripQuotes(d) {
+  const out = { ...d };
+  for (const k of ["name", "street", "city", "purpose", "payer", "reference"]) {
+    if (out[k]) out[k] = String(out[k]).replace(QUOTE_CHARS, "").replace(/\s{2,}/g, " ").trim();
+  }
+  return out;
+}
+
 async function generateQrFromData(data) {
+  data = stripQuotes(data);
   const fields = buildFieldsFromData(data);
   const ips = buildIpsString(fields);
   lastIpsString = ips;
@@ -1809,8 +1826,9 @@ function openSaved(id) {
 
 async function shareSaved(id) {
   const items = loadSavedCodes();
-  const item = items.find(x => x.id === id);
-  if (!item) return;
+  const found = items.find(x => x.id === id);
+  if (!found) return;
+  const item = stripQuotes(found);
   try {
     const fields = buildFieldsFromData(item);
     const ips = buildIpsString(fields);
