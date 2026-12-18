@@ -56,10 +56,16 @@ grep '"project":"/home/acop/websites/qrpay"' ~/.claude/history.jsonl | tail -30 
 
 Newest first. Add one entry per session: date, what changed (commits), and what's left open.
 
+### 2026-12-18
+- A bank app reported "nije u ispravnom formatu" for reference `2415/26`. The NBS validator showed `/` is not allowed in RO. RO is now sanitized (separators → `-`), capped at 25 chars (was 35), and omitted when only the model remains. Eight variants pass the NBS validator. `3-III` (`RO:003-III`) also passes. SW `v31`.
+- Parser: Belgrade delivery-zone postal codes (11077) were not recognised, "TR:" stuck to the bank, and "…when paying: 2415/26" landed in the name. Added reference extraction, account-label stripping, a postal-code fallback via known city names, a bare city-name piece, and `;` / ` / ` separators. Test cases live in the session's `cases.js` pattern: puppeteer → `parsePastedText(t)` on 7 inputs (see CLAUDE.md parser section).
+- Discussed an optional in-browser LLM (WebLLM/transformers.js, Qwen2.5 1.5B) for messy input. **Not built.** The idea is that the model only proposes fields and the validators decide. A cloud API was rejected because payment data must stay in the browser.
+- Generated `qr-maglian-predracun-2415-26.png` in the repo root (not committed).
+
 ### 2026-10-12
 - Made a QR from a photo of a paper payment slip (Intersec Team DOO, 1.950 RSD, school security 2026/27). The output PNG is in the repo root, not committed.
 - Fix: opening a share link (or a saved code) left the fields hidden in the collapsed `#more-fields`, so only Iznos looked filled. `fillFormFromData()` now opens it whenever recipient data is present. SW bumped to `v30`.
-- Quotes are now stripped from all IPS text fields (`stripQuotes()`), because the user reported they aren't allowed. Reference `3-III` is emitted as `RO:003-III`, which passes the format check because model 00 has no checksum. Whether the bank app accepts letters in RO is **unconfirmed**.
+- Quotes are now stripped from all IPS text fields (`stripQuotes()`), because the user reported they aren't allowed. Reference `3-III` is emitted as `RO:003-III`, which passes the format check because model 00 has no checksum. The NBS validator accepts it (checked 2026-12-18).
 
 ### 2026-09-25
 - Reconstructed history. The old session transcript was gone, so this came from `history.jsonl` and `git log`.

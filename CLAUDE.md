@@ -37,7 +37,8 @@ K:PR|V:01|C:1|R:<18digits>|N:<name+\r\n+street+\r\n+city>|I:RSD<n>,<dd>|SF:<3dig
 - **Amount (`I`)** is **mandatory** per NBS spec (bank apps reject QRs without it: "Mandatory tag: I is not specified"). When the user leaves it blank we emit `RSD0,00`. If the user types `1500` we serialize as `RSD1500,00`.
 - **No quotes in text fields.** Bank apps reject `"FIRMA" DOO`-style names. `stripQuotes()` removes straight and typographic quotes from name/street/city/purpose/payer/reference before building the IPS string and caption (both `generateQrFromData` and `shareSaved`).
 - **Payment code (`SF`)** is required, must match `^[12]\d{2}$` (3 digits starting with 1 or 2). Default `189`.
-- **Reference (`RO`)** model prefix must be one of `97`, `22`, `11`, `00`. If user types a reference without a known model prefix we auto-prepend `00`.
+- **Reference (`RO`)** model prefix must be one of `97`, `22`, `11`, `00`. If user types a reference without a known model prefix we auto-prepend `00`. After the model, NBS allows only letters/digits (model 97) or letters/digits/dashes (other models), so other separators are mapped to `-` (`2415/26` → `RO:002415-26`). **RO max is 25 chars** including the model; a bare model is rejected, so RO is omitted when nothing follows it.
+- **Official validator:** `curl -X POST -H 'Content-Type: text/plain; charset=utf-8' --data-binary "$IPS" https://nbs.rs/QRcode/api/qr/v1/validate` returns `{"s":{"code":0}}` or a Serbian error list in `e`. Test with synthetic data (e.g. NBS's public EPS example, account `845000000040484987`), not the user's payment data.
 
 The original source for these rules: [ArtBIT/ips-qr-code schema](https://github.com/ArtBIT/ips-qr-code/blob/master/lib/schema.js) and [dusnm/nbs-ips-qr](https://github.com/dusnm/nbs-ips-qr/blob/master/src/account_number.js) (account expansion + checksum). When in doubt, consult those repos.
 
@@ -45,11 +46,12 @@ The original source for these rules: [ArtBIT/ips-qr-code schema](https://github.
 
 Order of operations matters — fix carefully:
 
-1. Match account: try `\d{3}-\d{1,13}-\d{2}` first, then fall back to `(?<!\d)\d{18}(?!\d)`. The negative look-arounds prevent partial matches inside longer digit runs.
-2. Find a 5-digit run that exists in `SRB_POSTAL_CODES`. Use that as `postalCode`; capture the text up to the next comma/newline as the city tail.
-3. Split remaining text by `,` and `\n`.
+0. Extract the reference (`REFERENCE_LABEL_RE`): "poziv na broj", "PNB", "reference", "invoice no", "when paying:" etc. followed by a value starting with a digit. The whole phrase back to the previous separator is dropped, so English boilerplate like "Please refer to the account number when paying: 2415/26" doesn't leak into the name.
+1. Match account: try `\d{3}-\d{1,13}-\d{2}` first, then fall back to `(?<!\d)\d{18}(?!\d)`. The negative look-arounds prevent partial matches inside longer digit runs. A label right before it ("TR:", "Žiro račun", "Account no.") is removed with `ACCOUNT_LABEL_RE`. It uses `(?<!\p{L})` + `u` flag, because `\b` doesn't treat `Ž/Č/Š` as letters.
+2. Find a 5-digit run that exists in `SRB_POSTAL_CODES`. **The DB has only main post offices** (11070), not Belgrade delivery zones (11077), so fall back to any 5-digit run followed by a known city name (`startsWithKnownCity`, diacritics-insensitive). Capture the text up to the next `,` / newline / `;` / ` / ` as the city tail.
+3. Split remaining text by `,`, `\n`, `;` and ` / ` (slash with spaces; `9/13` stays intact).
 4. For each piece, try `extractBankFromPiece()` — checks longest known bank fragments first (Banca Intesa beats Banca alone), falls back to "`<word> banka/bank/banca`" pattern. **The bank is intentionally dropped** from the IPS output — the account number already identifies the bank.
-5. Of the remaining pieces, the one containing a digit (street number) is the `street`; the rest concatenated is `name`.
+5. A remaining piece that is exactly a known city name (no postal code) becomes `city`. Of the rest, the one containing a digit (street number) is the `street`; the rest concatenated is `name`.
 
 If you change parser semantics, run the Node test inline in this file's history (search git log for "parser" or just rerun `tests` in the existing test snippets we used).
 

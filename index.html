@@ -1117,11 +1117,47 @@ function extractBankFromPiece(piece) {
 
 // ---------- Parser ----------
 
+// Label in front of an account number, removed together with it.
+const ACCOUNT_LABEL_RE = /(?:(?<!\p{L})(?:t\.?\s?r\.?|[žz]iro\s+ra[čc]una?|teku[ćc]i\s+ra[čc]una?|ra[čc]una?(?:\s+broj)?|broj\s+ra[čc]una|account(?:\s+(?:number|no\.?))?|acc\.?\s*no\.?)\s*[:.#]?\s*)$/iu;
+
+// Label + value for "poziv na broj". The value must start with a digit and
+// runs until a comma/newline/semicolon or " / ".
+const REFERENCE_LABEL_RE = /(?:model\s+i\s+)?(?:poziv\s+na\s+broj(?:\s+odobrenja)?|poziv\s+na\s+br\.?|\bp\.?\s?n\.?\s?b\.?|\breference(?:\s+(?:number|no\.?))?|\bref\.?(?:\s+no\.?)?|when\s+paying|broj\s+(?:fakture|predra[čc]una)|invoice(?:\s+(?:number|no\.?))?)\s*[:#]?\s*(\d[0-9A-Za-z\/\-. ]*?)(?=\s*(?:[,\n\r;]|\s\/\s|$))/i;
+
+function normCity(s) {
+  return String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "dj").replace(/\s+/g, " ").trim();
+}
+let KNOWN_CITIES = null;
+function KNOWN_CITIES_SET() {
+  if (!KNOWN_CITIES) KNOWN_CITIES = new Set(Object.values(window.SRB_POSTAL_CODES || {}).map(normCity));
+  return KNOWN_CITIES;
+}
+function startsWithKnownCity(tail) {
+  const t = normCity(tail);
+  if (!t) return false;
+  for (const c of KNOWN_CITIES_SET()) if (t === c || t.startsWith(c + " ")) return true;
+  return false;
+}
+
 function parsePastedText(text) {
-  const out = { account: "", bank: "", name: "", street: "", city: "", postalCode: "" };
+  const out = { account: "", bank: "", name: "", street: "", city: "", postalCode: "", reference: "" };
   if (!text) return out;
 
   let working = text;
+
+  // 0. Extract reference ("poziv na broj") from a labelled phrase, e.g.
+  //    "Poziv na broj: 2415/26" or "Please refer to ... when paying: 2415/26".
+  //    The whole phrase (from the previous separator) is dropped so it
+  //    doesn't end up in the recipient name.
+  const refMatch = working.match(REFERENCE_LABEL_RE);
+  if (refMatch) {
+    out.reference = refMatch[1].replace(/[.\s]+$/, "").trim();
+    const start = Math.max(...[",", "\n", ";", " / "].map(sep => {
+      const i = working.lastIndexOf(sep, refMatch.index);
+      return i === -1 ? 0 : i + sep.length;
+    }));
+    working = working.slice(0, start) + " " + working.slice(refMatch.index + refMatch[0].length);
+  }
 
   // 1. Extract account. Try the canonical XXX-XXX...XXX-XX form first, then
   //    fall back to a bare 18-digit run (some banks list accounts without
@@ -1132,7 +1168,9 @@ function parsePastedText(text) {
   }
   if (accMatch) {
     out.account = accMatch[0];
-    working = (working.slice(0, accMatch.index) + " " + working.slice(accMatch.index + accMatch[0].length));
+    // Also drop a label right before the account ("TR:", "Tekući račun:", …)
+    const before = working.slice(0, accMatch.index).replace(ACCOUNT_LABEL_RE, "");
+    working = before + " " + working.slice(accMatch.index + accMatch[0].length);
   }
 
   // 2. Extract postal code + city. Look for a 5-digit code that exists in DB,
@@ -1144,12 +1182,22 @@ function parsePastedText(text) {
   while ((zipMatch = zipRegex.exec(working)) !== null) {
     if (codes[zipMatch[1]]) { zipFound = zipMatch; break; }
   }
+  // The DB only has main post offices (11070 Novi Beograd), not delivery
+  // zones like 11077. Accept an unknown 5-digit code when a known city name
+  // follows it.
+  if (!zipFound) {
+    zipRegex.lastIndex = 0;
+    while ((zipMatch = zipRegex.exec(working)) !== null) {
+      const tail = working.slice(zipMatch.index + 5).match(/^\s*([^,\n\r;\/]*)/)[1];
+      if (startsWithKnownCity(tail)) { zipFound = zipMatch; break; }
+    }
+  }
   if (zipFound) {
     out.postalCode = zipFound[1];
-    const expectedCity = codes[zipFound[1]];
+    const expectedCity = codes[zipFound[1]] || "";
     // Try to capture text after zip until end-of-piece (comma or end)
     const after = working.slice(zipFound.index + 5);
-    const stopMatch = after.match(/^([^,\n\r]*)/);
+    const stopMatch = after.match(/^([^,\n\r;]*?)(?=\s\/\s|[,\n\r;]|$)/);
     let cityTail = (stopMatch ? stopMatch[1] : "").trim();
     // If cityTail looks empty, just use expected city
     if (!cityTail) cityTail = expectedCity;
@@ -1161,7 +1209,7 @@ function parsePastedText(text) {
   }
 
   // 3. Split remaining by commas/newlines, trim
-  let pieces = working.split(/[,\n\r]+/).map(s => s.trim()).filter(Boolean);
+  let pieces = working.split(/[,\n\r;]+|\s\/\s/).map(s => s.trim()).filter(Boolean);
 
   // 4. Identify and strip bank pieces; remaining = candidates for name/street
   const remaining = [];
@@ -1179,6 +1227,12 @@ function parsePastedText(text) {
 
   // 5. From remaining, identify street (contains a digit near end / looks like an address)
   //    and name (the other one). If only one piece, treat as name.
+  // A piece that is just a known city name ("Novi Beograd" without a postal
+  // code) is the city, not part of the recipient name.
+  if (!out.city) {
+    const cityIdx = remaining.findIndex(p => !/\d/.test(p) && KNOWN_CITIES_SET().has(normCity(p)));
+    if (cityIdx !== -1 && remaining.length > 1) out.city = remaining.splice(cityIdx, 1)[0];
+  }
   const streetIdx = remaining.findIndex(p => /\d/.test(p) && /[a-zA-Zšđžčćа-яА-Я]/.test(p));
   if (streetIdx !== -1) {
     out.street = remaining[streetIdx];
@@ -1397,6 +1451,7 @@ function applyParsed(parsed, force = false) {
   if (parsed.name && (force || !nameInput.value.trim())) nameInput.value = parsed.name;
   if (parsed.street && (force || !streetInput.value.trim())) streetInput.value = parsed.street;
   if (parsed.city && (force || !cityInput.value.trim())) cityInput.value = parsed.city;
+  if (parsed.reference && (force || !referenceInput.value.trim())) referenceInput.value = parsed.reference;
 
   renderParseHint(parsed);
   revealMissingParsedFields(force);
@@ -1408,6 +1463,7 @@ function renderParseHint(parsed) {
   if (parsed.name) rows.push(["Primalac", parsed.name]);
   if (parsed.street) rows.push(["Adresa", parsed.street]);
   if (parsed.city) rows.push(["Grad", parsed.city]);
+  if (parsed.reference) rows.push(["Poziv na broj", parsed.reference]);
   if (parsed.bank) rows.push(["Banka", parsed.bank + " (nije deo QR koda)"]);
 
   const hasRaw = raw.value.trim().length > 0;
@@ -1567,9 +1623,17 @@ function buildFieldsFromData(d) {
   if (d.purpose) fields.S = d.purpose.slice(0, 35);
   if (d.reference) {
     let ro = d.reference.replace(/\s+/g, "");
+    if (!["97","22","11","00"].includes(ro.slice(0, 2))) ro = "00" + ro;
     const model = ro.slice(0, 2);
-    if (!["97","22","11","00"].includes(model)) ro = "00" + ro;
-    fields.RO = ro.slice(0, 35);
+    // NBS validator: after the model, model 97 allows only letters/digits,
+    // other models letters/digits/dashes. Invoice numbers like "2415/26"
+    // are common, so map other separators to "-" instead of rejecting.
+    let num = ro.slice(2);
+    num = model === "97"
+      ? num.replace(/[^0-9A-Za-z]/g, "")
+      : num.replace(/[^0-9A-Za-z-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-|-$/g, "");
+    // RO is max 25 chars incl. the model; a bare model is rejected.
+    if (num) fields.RO = (model + num).slice(0, 25);
   }
   return fields;
 }
